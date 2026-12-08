@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any
+
+import httpx
+
+from .types import (
+    FIRST_CLOSED_STATUS,
+    TICKET_ID,
+    TICKET_OPENED_AT,
+    TICKET_REQUESTER,
+    TICKET_STATUS,
+    TICKET_STATUS_LABEL,
+    TICKET_TITLE,
+    TICKET_UPDATED_AT,
+    USER_EMAIL,
+    USER_ID,
+    USER_LOGIN,
+    GlpiConfig,
+    GlpiUser,
+    TicketFilter,
+    TicketList,
+    TicketSummary,
+)
+
+Row = dict[str, Any]
+
+#: Erros de sessão que se resolvem abrindo uma nova sessão.
+_SESSION_ERROR_CODES = {"ERROR_SESSION_TOKEN_INVALID", "ERROR_SESSION_TOKEN_MISSING"}
+
+_MAX_TICKETS = 50
+_API_SUFFIX = re.compile(r"/apirest\.php$", re.IGNORECASE)
+
+
+class GlpiError(Exception):
+    """Erro devolvido pelo GLPI (ou falha ao falar com ele)."""
+
+    def __init__(self, message: str, code: str | None = None, status: int | None = None):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+def normalize_base_url(url: str) -> str:
+    """Garante que a URL termina em ``/apirest.php``, sem barras sobrando."""
+    trimmed = url.strip().rstrip("/")
+    return trimmed if _API_SUFFIX.search(trimmed) else f"{trimmed}/apirest.php"
+
+
+class GlpiClient:
+    """Cliente assíncrono da API REST (legada) do GLPI.
+
+    Abre a sessão sob demanda, reaproveita o ``session_token`` e renova a sessão
+    uma vez se ela tiver expirado. Use como ``async with`` ou chame ``aclose()``.
+    """
+
+    def __init__(self, config: GlpiConfig, http: httpx.AsyncClient | None = None):
+        self._config = config
+        self._api_url = normalize_base_url(config.base_url)
+        self._web_url = _API_SUFFIX.sub("", self._api_url)
+        self._http = http or httpx.AsyncClient(timeout=15.0)
+        self._owns_http = http is None
+        self._session_token: str | None = None
+        self._session_lock = asyncio.Lock()
+
+    async def __aenter__(self) -> GlpiClient:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
+
+    # ------------------------------------------------------------------ API
+
+    async def get_full_session(self) -> Row:
+        """Perfil, entidades e usuário da sessão atual. Útil para diagnóstico."""
+        return await self._request("getFullSession")
+
+    async def list_search_options(self, itemtype: str) -> Row:
+        """Campos pesquisáveis e seus IDs numéricos para um tipo de item."""
+        return await self._request(f"listSearchOptions/{itemtype}")
+
+    async def find_user_by_email(self, email: str) -> GlpiUser | None:
+        """Procura um usuário pelo e-mail.
+
+        Só devolve se o e-mail bater exatamente (sem diferenciar maiúsculas),
+        para nunca associar a pessoa errada.
+        """
+        wanted = email.strip().lower()
+        if not wanted:
+            return None
+
+        params = {
+            **_criterion(0, USER_EMAIL, "contains", wanted),
+            **_force_display([USER_ID, USER_LOGIN, USER_EMAIL]),
+        }
+        _, rows = await self._search("User", params)
+
+        for row in rows:
+            emails = _to_string_list(row.get(str(USER_EMAIL)))
+            user_id = _to_int(row.get(str(USER_ID)))
+            if user_id is not None and wanted in (e.lower() for e in emails):
+                return GlpiUser(
+                    id=user_id,
+                    login=str(row.get(str(USER_LOGIN)) or ""),
+                    emails=emails,
+                )
+        return None
+
+    async def list_tickets(
+        self,
+        user_id: int,
+        *,
+        status: TicketFilter = "open",
+        limit: int = 10,
+    ) -> TicketList:
+        """Chamados em que o usuário é o requerente, do mais recente ao mais antigo."""
+        limit = min(max(int(limit), 1), _MAX_TICKETS)
+
+        params = {
+            **_criterion(0, TICKET_REQUESTER, "equals", str(user_id)),
+            **_force_display(
+                [TICKET_ID, TICKET_TITLE, TICKET_STATUS, TICKET_OPENED_AT, TICKET_UPDATED_AT]
+            ),
+            "sort": str(TICKET_UPDATED_AT),
+            "order": "DESC",
+            "range": f"0-{limit - 1}",
+        }
+        if status == "open":
+            params.update(_criterion(1, TICKET_STATUS, "equals", "notold", link="AND"))
+
+        total, rows = await self._search("Ticket", params)
+        tickets = [t for row in rows if (t := self._to_ticket_summary(row)) is not None]
+        # Defesa extra: não depende do valor especial ``notold`` ser entendido pelo GLPI.
+        if status == "open":
+            tickets = [t for t in tickets if t.status < FIRST_CLOSED_STATUS]
+        return TicketList(total=total, tickets=tickets)
+
+    async def get_ticket(self, ticket_id: int) -> Row:
+        return await self._request(f"Ticket/{ticket_id}", {"expand_dropdowns": "true"})
+
+    async def get_ticket_followups(self, ticket_id: int) -> list[Row]:
+        return await self._request(f"Ticket/{ticket_id}/ITILFollowup")
+
+    async def close_session(self) -> None:
+        """Encerra a sessão no GLPI. Seguro chamar mesmo sem sessão aberta."""
+        token, self._session_token = self._session_token, None
+        if token is None:
+            return
+        try:
+            await self._send("killSession", headers={"Session-Token": token})
+        except GlpiError:
+            # A sessão expira sozinha; falhar ao encerrar não deve derrubar o chamador.
+            pass
+
+    async def aclose(self) -> None:
+        await self.close_session()
+        if self._owns_http:
+            await self._http.aclose()
+
+    # ------------------------------------------------------------ internals
+
+    async def _search(self, itemtype: str, params: dict[str, str]) -> tuple[int, list[Row]]:
+        result = await self._request(f"search/{itemtype}", params)
+        # Sem resultados o GLPI omite ``data``.
+        return int(result.get("totalcount") or 0), list(result.get("data") or [])
+
+    def _to_ticket_summary(self, row: Row) -> TicketSummary | None:
+        ticket_id = _to_int(row.get(str(TICKET_ID)))
+        if ticket_id is None:
+            return None
+        status = _parse_status(row.get(str(TICKET_STATUS)))
+        return TicketSummary(
+            id=ticket_id,
+            title=str(row.get(str(TICKET_TITLE)) or ""),
+            status=status,
+            status_label=TICKET_STATUS_LABEL.get(status, "Desconhecido"),
+            opened_at=_to_optional_str(row.get(str(TICKET_OPENED_AT))),
+            updated_at=_to_optional_str(row.get(str(TICKET_UPDATED_AT))),
+            url=f"{self._web_url}/front/ticket.form.php?id={ticket_id}",
+        )
+
+    async def _ensure_session(self) -> str:
+        # O lock faz chamadas simultâneas compartilharem a mesma abertura de sessão.
+        async with self._session_lock:
+            if self._session_token is None:
+                self._session_token = await self._init_session()
+            return self._session_token
+
+    async def _init_session(self) -> str:
+        body = await self._send(
+            "initSession",
+            headers={"Authorization": f"user_token {self._config.user_token}"},
+        )
+        token = body.get("session_token") if isinstance(body, dict) else None
+        if not token:
+            raise GlpiError("initSession não retornou session_token.")
+        return str(token)
+
+    async def _request(self, path: str, query: dict[str, str] | None = None) -> Any:
+        """Chamada autenticada; renova a sessão uma vez se ela tiver expirado."""
+        for attempt in (0, 1):
+            token = await self._ensure_session()
+            try:
+                return await self._send(path, query, {"Session-Token": token})
+            except GlpiError as error:
+                if attempt == 0 and error.code in _SESSION_ERROR_CODES:
+                    self._session_token = None
+                    continue
+                raise
+
+    async def _send(
+        self,
+        path: str,
+        query: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        try:
+            response = await self._http.get(
+                f"{self._api_url}/{path}",
+                params=query,
+                headers={
+                    "Accept": "application/json",
+                    "App-Token": self._config.app_token,
+                    **(headers or {}),
+                },
+            )
+        except httpx.TransportError as error:
+            detail = str(error) or type(error).__name__
+            raise GlpiError(
+                f"Falha de rede ao chamar o GLPI em {path}: {detail}. "
+                "Confira a URL, a conexão/VPN e o certificado HTTPS."
+            ) from error
+
+        try:
+            body: Any = response.json() if response.content else None
+        except ValueError:
+            body = None
+
+        if not response.is_success:
+            # Erros do GLPI vêm como ["ERROR_CODE", "mensagem"].
+            if isinstance(body, list) and body and isinstance(body[0], str):
+                message = str(body[1]) if len(body) > 1 else body[0]
+                raise GlpiError(message, code=body[0], status=response.status_code)
+            hint = (
+                " Confira a URL base (deve apontar para /apirest.php)."
+                if response.status_code == 404
+                else ""
+            )
+            raise GlpiError(
+                f"GLPI respondeu HTTP {response.status_code} em {path}.{hint}",
+                status=response.status_code,
+            )
+        if body is None:
+            raise GlpiError(
+                f"Resposta não-JSON em {path}. Confira a URL base e se a API REST está ativa.",
+                status=response.status_code,
+            )
+        return body
+
+
+# ---------------------------------------------------------------- helpers
+
+
+def _criterion(
+    index: int, field: int, searchtype: str, value: str, link: str | None = None
+) -> dict[str, str]:
+    params = {
+        f"criteria[{index}][field]": str(field),
+        f"criteria[{index}][searchtype]": searchtype,
+        f"criteria[{index}][value]": value,
+    }
+    if link:
+        params[f"criteria[{index}][link]"] = link
+    return params
+
+
+def _force_display(fields: list[int]) -> dict[str, str]:
+    return {f"forcedisplay[{i}]": str(field) for i, field in enumerate(fields)}
+
+
+def _to_string_list(value: Any) -> list[str]:
+    """Campos com vários valores (ex.: e-mails) podem vir como texto, lista ou dict."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, list):
+        return [s for item in value for s in _to_string_list(item)]
+    if isinstance(value, dict):
+        return [s for item in value.values() for s in _to_string_list(item)]
+    return []
+
+
+def _to_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_optional_str(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _parse_status(value: Any) -> int:
+    """O status pode vir como número (1-6) ou como o rótulo traduzido."""
+    as_int = _to_int(value)
+    if as_int in TICKET_STATUS_LABEL:
+        return as_int
+    if isinstance(value, str):
+        wanted = value.strip().lower()
+        for code, label in TICKET_STATUS_LABEL.items():
+            if label.lower() == wanted:
+                return code
+    return 0
