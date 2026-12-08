@@ -21,4 +21,13 @@ def load_glpi_config(env: Mapping[str, str] | None = None) -> GlpiConfig:
         base_url=env["GLPI_URL"].strip(),
         app_token=env["GLPI_APP_TOKEN"].strip(),
         user_token=env["GLPI_USER_TOKEN"].strip(),
+        ca_bundle=env.get("GLPI_CA_BUNDLE", "").strip() or None,
+        use_system_certs=_flag(env.get("GLPI_USE_SYSTEM_CERTS"), default=False),
+        verify_tls=_flag(env.get("GLPI_VERIFY_TLS"), default=True),
     )
+
+
+def _flag(value: str | None, *, default: bool) -> bool:
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "sim", "on"}

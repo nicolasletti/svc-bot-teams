@@ -12,6 +12,14 @@ class GlpiConfig:
     app_token: str
     #: User-Token do usuário de serviço.
     user_token: str
+    #: Caminho de um .pem/.crt com a CA que assina o certificado do GLPI
+    #: (use quando o GLPI tem certificado de uma CA interna).
+    ca_bundle: str | None = None
+    #: Usa o repositório de certificados do sistema operacional (no Windows, o
+    #: mesmo que o navegador usa) em vez do pacote embutido do Python.
+    use_system_certs: bool = False
+    #: ``False`` desliga a validação do certificado. Só para testes.
+    verify_tls: bool = True
 
 
 # IDs dos campos de busca do Ticket (``GET /listSearchOptions/Ticket``).

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
+import ssl
 from typing import Any
 
 import httpx
@@ -24,6 +26,8 @@ from .types import (
     TicketList,
     TicketSummary,
 )
+
+logger = logging.getLogger(__name__)
 
 Row = dict[str, Any]
 
@@ -49,6 +53,24 @@ def normalize_base_url(url: str) -> str:
     return trimmed if _API_SUFFIX.search(trimmed) else f"{trimmed}/apirest.php"
 
 
+def build_tls_verify(config: GlpiConfig) -> ssl.SSLContext | bool:
+    """Decide como validar o certificado HTTPS do GLPI.
+
+    Ordem: sem validação (só teste) > CA própria > certificados do sistema >
+    pacote padrão do Python. Vale só para o GLPI; não muda o resto do processo.
+    """
+    if not config.verify_tls:
+        logger.warning("Validação do certificado HTTPS do GLPI DESLIGADA. Use só em testes.")
+        return False
+    if config.ca_bundle:
+        return ssl.create_default_context(cafile=config.ca_bundle)
+    if config.use_system_certs:
+        import truststore
+
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    return True
+
+
 class GlpiClient:
     """Cliente assíncrono da API REST (legada) do GLPI.
 
@@ -60,7 +82,7 @@ class GlpiClient:
         self._config = config
         self._api_url = normalize_base_url(config.base_url)
         self._web_url = _API_SUFFIX.sub("", self._api_url)
-        self._http = http or httpx.AsyncClient(timeout=15.0)
+        self._http = http or httpx.AsyncClient(timeout=15.0, verify=build_tls_verify(config))
         self._owns_http = http is None
         self._session_token: str | None = None
         self._session_lock = asyncio.Lock()
@@ -228,9 +250,15 @@ class GlpiClient:
             )
         except httpx.TransportError as error:
             detail = str(error) or type(error).__name__
+            hint = (
+                "O certificado do GLPI não é confiável para o Python. Defina "
+                "GLPI_USE_SYSTEM_CERTS=true (usa os certificados do Windows) ou "
+                "GLPI_CA_BUNDLE=<caminho do .pem da CA da empresa> no .env."
+                if "CERTIFICATE_VERIFY_FAILED" in detail
+                else "Confira a URL e a conexão/VPN."
+            )
             raise GlpiError(
-                f"Falha de rede ao chamar o GLPI em {path}: {detail}. "
-                "Confira a URL, a conexão/VPN e o certificado HTTPS."
+                f"Falha de rede ao chamar o GLPI em {path}: {detail}. {hint}"
             ) from error
 
         try:
