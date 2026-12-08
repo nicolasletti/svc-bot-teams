@@ -30,7 +30,9 @@ MIN_INTERVAL_SECONDS = 15
 
 @dataclass(frozen=True)
 class WatchSettings:
-    #: Nome do grupo do GLPI cujos membros recebem os avisos (ex.: "TI").
+    #: ID do grupo do GLPI cujos membros recebem os avisos (recomendado).
+    tech_group_id: int | None
+    #: Alternativa ao ID: nome completo do grupo (campo Nome, não o Código).
     tech_group: str
     #: Arquivo SQLite com os chamados já avisados.
     db_path: str
@@ -45,8 +47,23 @@ def load_watch_settings(env: Mapping[str, str] | None = None) -> WatchSettings:
         interval = int(raw_interval) if raw_interval else 60
     except ValueError as error:
         raise ValueError("POLL_INTERVAL_SECONDS deve ser um número inteiro.") from error
+    raw_group_id = env.get("GLPI_TECH_GROUP_ID", "").strip()
+    try:
+        group_id = int(raw_group_id) if raw_group_id else None
+    except ValueError as error:
+        raise ValueError(
+            "GLPI_TECH_GROUP_ID deve ser o número do grupo "
+            "(aparece no título da tela do grupo no GLPI, ex.: ID 1)."
+        ) from error
+    group_name = env.get("GLPI_TECH_GROUP", "").strip()
+    if group_id is None and not group_name:
+        raise ValueError(
+            "Defina GLPI_TECH_GROUP_ID (recomendado) ou GLPI_TECH_GROUP no .env "
+            "para dizer qual grupo do GLPI recebe os avisos."
+        )
     return WatchSettings(
-        tech_group=env.get("GLPI_TECH_GROUP", "").strip() or "TI",
+        tech_group_id=group_id,
+        tech_group=group_name,
         db_path=env.get("NOTIFY_DB_PATH", "").strip() or "data/notifications.db",
         interval_seconds=max(interval, MIN_INTERVAL_SECONDS),
     )

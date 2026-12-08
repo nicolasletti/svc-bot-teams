@@ -152,24 +152,38 @@ def test_store_persists_between_runs(tmp_path):
     second.close()
 
 
-def test_settings_defaults():
-    settings = load_watch_settings({})
-    assert (settings.tech_group, settings.db_path, settings.interval_seconds) == (
-        "TI",
-        "data/notifications.db",
-        60,
-    )
+def test_settings_with_group_id_use_defaults_for_the_rest():
+    settings = load_watch_settings({"GLPI_TECH_GROUP_ID": " 1 "})
+    assert settings.tech_group_id == 1
+    assert settings.tech_group == ""
+    assert settings.db_path == "data/notifications.db"
+    assert settings.interval_seconds == 60
+
+
+def test_settings_with_group_name_only():
+    settings = load_watch_settings({"GLPI_TECH_GROUP": " Tecnologia e Inovação "})
+    assert settings.tech_group_id is None
+    assert settings.tech_group == "Tecnologia e Inovação"
+
+
+def test_settings_require_a_group():
+    with pytest.raises(ValueError, match="GLPI_TECH_GROUP_ID"):
+        load_watch_settings({})
+
+
+def test_settings_reject_non_numeric_group_id():
+    with pytest.raises(ValueError, match="número do grupo"):
+        load_watch_settings({"GLPI_TECH_GROUP_ID": "TI"})
 
 
 def test_settings_custom_and_minimum_interval():
     settings = load_watch_settings(
-        {"GLPI_TECH_GROUP": " Suporte ", "NOTIFY_DB_PATH": "x.db", "POLL_INTERVAL_SECONDS": "5"}
+        {"GLPI_TECH_GROUP_ID": "1", "NOTIFY_DB_PATH": "x.db", "POLL_INTERVAL_SECONDS": "5"}
     )
-    assert settings.tech_group == "Suporte"
     assert settings.db_path == "x.db"
     assert settings.interval_seconds == 15  # piso, para não sobrecarregar o GLPI
 
 
 def test_settings_reject_non_numeric_interval():
     with pytest.raises(ValueError, match="POLL_INTERVAL_SECONDS"):
-        load_watch_settings({"POLL_INTERVAL_SECONDS": "rápido"})
+        load_watch_settings({"GLPI_TECH_GROUP_ID": "1", "POLL_INTERVAL_SECONDS": "rápido"})

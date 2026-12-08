@@ -35,13 +35,15 @@ async def _run(once: bool, interval: int | None) -> int:
     try:
         async with GlpiClient(load_glpi_config()) as glpi:
             watcher = AssignmentWatcher(glpi, store)
+            group = settings.tech_group_id if settings.tech_group_id is not None else settings.tech_group
+            label = f"ID {group}" if isinstance(group, int) else f'"{group}"'
             print(
-                f'Grupo "{settings.tech_group}", consulta a cada {wait}s, '
+                f"Grupo {label}, consulta a cada {wait}s, "
                 f"memória em {settings.db_path}. Ctrl+C para parar."
             )
             while True:
                 try:
-                    technicians = await glpi.list_group_members(settings.tech_group)
+                    technicians = await glpi.list_group_members(group)
                     pending = await watcher.poll(technicians)
                 except GlpiError as error:
                     print(f"[{datetime.now():%H:%M:%S}] Erro do GLPI: {error}", file=sys.stderr)

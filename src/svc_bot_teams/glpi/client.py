@@ -205,24 +205,12 @@ class GlpiClient:
         open_tickets = [t for t in tickets if t.status < FIRST_CLOSED_STATUS]
         return AssignedTickets(complete=fetched >= total, tickets=open_tickets)
 
-    async def list_group_members(self, group_name: str) -> list[GlpiUser]:
-        """Usuários ativos de um grupo do GLPI (ex.: o grupo da TI), com e-mails."""
-        wanted = group_name.strip().casefold()
-        _, groups = await self._search(
-            "Group",
-            {
-                **_criterion(0, GROUP_NAME, "equals", group_name.strip()),
-                **_force_display([GROUP_ID, GROUP_NAME]),
-            },
-        )
-        group_ids = [
-            gid
-            for row in groups
-            if str(row.get(str(GROUP_NAME)) or "").strip().casefold() == wanted
-            and (gid := _to_int(row.get(str(GROUP_ID)))) is not None
-        ]
-        if not group_ids:
-            raise GlpiError(f'Grupo "{group_name}" não encontrado no GLPI.')
+    async def list_group_members(self, group: int | str) -> list[GlpiUser]:
+        """Usuários ativos de um grupo do GLPI (ex.: o grupo da TI), com e-mails.
+
+        ``group`` pode ser o ID do grupo (recomendado: não muda) ou o nome completo.
+        """
+        group_ids = [group] if isinstance(group, int) else await self._find_group_ids(group)
 
         user_ids: dict[int, None] = {}  # preserva a ordem e remove duplicados
         for group_id in group_ids:
@@ -248,6 +236,29 @@ class GlpiClient:
                 )
             )
         return members
+
+    async def _find_group_ids(self, group_name: str) -> list[int]:
+        """IDs dos grupos cujo **nome** (campo Nome, não o Código) é exatamente este."""
+        wanted = group_name.strip().casefold()
+        _, groups = await self._search(
+            "Group",
+            {
+                **_criterion(0, GROUP_NAME, "equals", group_name.strip()),
+                **_force_display([GROUP_ID, GROUP_NAME]),
+            },
+        )
+        group_ids = [
+            gid
+            for row in groups
+            if str(row.get(str(GROUP_NAME)) or "").strip().casefold() == wanted
+            and (gid := _to_int(row.get(str(GROUP_ID)))) is not None
+        ]
+        if not group_ids:
+            raise GlpiError(
+                f'Grupo "{group_name}" não encontrado no GLPI. A busca usa o campo Nome '
+                "(não o Código); ou informe o ID do grupo (GLPI_TECH_GROUP_ID)."
+            )
+        return group_ids
 
     async def close_session(self) -> None:
         """Encerra a sessão no GLPI. Seguro chamar mesmo sem sessão aberta."""

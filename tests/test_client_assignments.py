@@ -105,6 +105,27 @@ async def test_group_members_are_active_unique_and_exact_group_only():
     assert members[1].emails == []
 
 
+async def test_group_can_be_given_by_id_without_searching_by_name():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert not request.url.path.endswith("/search/Group")
+        return group_handler(request)
+
+    members = await make_client(handler).list_group_members(5)
+
+    assert [m.id for m in members] == [7, 9]
+
+
+async def test_group_code_is_not_a_name_and_error_points_to_the_id_option():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        # O GLPI não acha "TI" no campo Nome (esse é o Código do grupo).
+        return ok({"totalcount": 0, "count": 0})
+
+    with pytest.raises(GlpiError, match="GLPI_TECH_GROUP_ID"):
+        await make_client(handler).list_group_members("TI")
+
+
 async def test_unknown_group_raises_clear_error():
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/initSession"):
