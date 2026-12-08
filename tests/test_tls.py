@@ -50,6 +50,32 @@ def test_env_defaults_keep_strict_tls():
     assert (loaded.use_system_certs, loaded.verify_tls, loaded.ca_bundle) == (False, True, None)
 
 
+async def test_windows_untrusted_root_message_also_gets_the_certificate_hint():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(
+            "Uma cadeia de certificação foi processada, mas terminou em um certificado "
+            "raiz que não é confiável para o provedor de confiabilidade."
+        )
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(GlpiError) as info:
+        await GlpiClient(config(), http=http).get_full_session()
+
+    assert "GLPI_CA_BUNDLE" in str(info.value)
+
+
+async def test_plain_connection_error_keeps_the_network_hint():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("Connection refused")
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    with pytest.raises(GlpiError) as info:
+        await GlpiClient(config(), http=http).get_full_session()
+
+    assert "VPN" in str(info.value)
+    assert "GLPI_CA_BUNDLE" not in str(info.value)
+
+
 async def test_certificate_error_message_explains_how_to_fix():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError(

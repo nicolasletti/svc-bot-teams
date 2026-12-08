@@ -27,6 +27,7 @@ class GlpiConfig:
 TICKET_TITLE = 1
 TICKET_ID = 2
 TICKET_REQUESTER = 4
+TICKET_TECHNICIAN = 5
 TICKET_STATUS = 12
 TICKET_OPENED_AT = 15
 TICKET_UPDATED_AT = 19
@@ -35,6 +36,10 @@ TICKET_UPDATED_AT = 19
 USER_LOGIN = 1
 USER_ID = 2
 USER_EMAIL = 5
+
+# IDs dos campos de busca do Group (``GET /listSearchOptions/Group``).
+GROUP_NAME = 1
+GROUP_ID = 2
 
 TICKET_STATUS_LABEL: dict[int, str] = {
     1: "Novo",
@@ -56,6 +61,7 @@ class GlpiUser:
     id: int
     login: str
     emails: list[str] = field(default_factory=list)
+    display_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -69,6 +75,16 @@ class TicketSummary:
     updated_at: str | None
     #: Link para abrir o chamado na interface web do GLPI.
     url: str
+    #: Nome do(s) requerente(s), quando o GLPI informa.
+    requester: str | None = None
+
+
+@dataclass(frozen=True)
+class AssignedTickets:
+    #: ``True`` quando a lista traz TODOS os chamados abertos do técnico (nada
+    #: ficou de fora por limite de paginação).
+    complete: bool
+    tickets: list[TicketSummary]
 
 
 @dataclass(frozen=True)

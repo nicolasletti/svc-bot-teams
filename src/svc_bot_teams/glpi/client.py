@@ -10,16 +10,20 @@ import httpx
 
 from .types import (
     FIRST_CLOSED_STATUS,
+    GROUP_ID,
+    GROUP_NAME,
     TICKET_ID,
     TICKET_OPENED_AT,
     TICKET_REQUESTER,
     TICKET_STATUS,
     TICKET_STATUS_LABEL,
+    TICKET_TECHNICIAN,
     TICKET_TITLE,
     TICKET_UPDATED_AT,
     USER_EMAIL,
     USER_ID,
     USER_LOGIN,
+    AssignedTickets,
     GlpiConfig,
     GlpiUser,
     TicketFilter,
@@ -35,6 +39,14 @@ Row = dict[str, Any]
 _SESSION_ERROR_CODES = {"ERROR_SESSION_TOKEN_INVALID", "ERROR_SESSION_TOKEN_MISSING"}
 
 _MAX_TICKETS = 50
+_TICKET_COLUMNS = [
+    TICKET_ID,
+    TICKET_TITLE,
+    TICKET_STATUS,
+    TICKET_OPENED_AT,
+    TICKET_UPDATED_AT,
+    TICKET_REQUESTER,
+]
 _API_SUFFIX = re.compile(r"/apirest\.php$", re.IGNORECASE)
 
 
@@ -142,9 +154,7 @@ class GlpiClient:
 
         params = {
             **_criterion(0, TICKET_REQUESTER, "equals", str(user_id)),
-            **_force_display(
-                [TICKET_ID, TICKET_TITLE, TICKET_STATUS, TICKET_OPENED_AT, TICKET_UPDATED_AT]
-            ),
+            **_force_display(_TICKET_COLUMNS),
             "sort": str(TICKET_UPDATED_AT),
             "order": "DESC",
             "range": f"0-{limit - 1}",
@@ -164,6 +174,80 @@ class GlpiClient:
 
     async def get_ticket_followups(self, ticket_id: int) -> list[Row]:
         return await self._request(f"Ticket/{ticket_id}/ITILFollowup")
+
+    async def list_assigned_tickets(
+        self, user_id: int, *, page_size: int = 50, max_tickets: int = 500
+    ) -> AssignedTickets:
+        """Todos os chamados abertos em que o usuário é o técnico responsável.
+
+        Percorre as páginas até esgotar (ou até ``max_tickets``). ``complete`` diz se
+        a lista está inteira, o que importa para decidir o que pode ser esquecido.
+        """
+        tickets: list[TicketSummary] = []
+        fetched = 0
+        total = 0
+        while fetched < max_tickets:
+            params = {
+                **_criterion(0, TICKET_TECHNICIAN, "equals", str(user_id)),
+                **_criterion(1, TICKET_STATUS, "equals", "notold", link="AND"),
+                **_force_display(_TICKET_COLUMNS),
+                "sort": str(TICKET_UPDATED_AT),
+                "order": "DESC",
+                "range": f"{fetched}-{fetched + page_size - 1}",
+            }
+            total, rows = await self._search("Ticket", params)
+            if not rows:
+                break
+            fetched += len(rows)
+            tickets.extend(t for row in rows if (t := self._to_ticket_summary(row)) is not None)
+            if fetched >= total:
+                break
+        open_tickets = [t for t in tickets if t.status < FIRST_CLOSED_STATUS]
+        return AssignedTickets(complete=fetched >= total, tickets=open_tickets)
+
+    async def list_group_members(self, group_name: str) -> list[GlpiUser]:
+        """Usuários ativos de um grupo do GLPI (ex.: o grupo da TI), com e-mails."""
+        wanted = group_name.strip().casefold()
+        _, groups = await self._search(
+            "Group",
+            {
+                **_criterion(0, GROUP_NAME, "equals", group_name.strip()),
+                **_force_display([GROUP_ID, GROUP_NAME]),
+            },
+        )
+        group_ids = [
+            gid
+            for row in groups
+            if str(row.get(str(GROUP_NAME)) or "").strip().casefold() == wanted
+            and (gid := _to_int(row.get(str(GROUP_ID)))) is not None
+        ]
+        if not group_ids:
+            raise GlpiError(f'Grupo "{group_name}" não encontrado no GLPI.')
+
+        user_ids: dict[int, None] = {}  # preserva a ordem e remove duplicados
+        for group_id in group_ids:
+            links = await self._request(f"Group/{group_id}/Group_User")
+            for link in links or []:
+                user_id = _to_int(link.get("users_id"))
+                if user_id is not None:
+                    user_ids.setdefault(user_id)
+
+        members: list[GlpiUser] = []
+        for user_id in user_ids:
+            user = await self._request(f"User/{user_id}")
+            if not _is_active(user):
+                continue
+            emails = await self._request(f"User/{user_id}/UserEmail")
+            full_name = f"{user.get('firstname') or ''} {user.get('realname') or ''}".strip()
+            members.append(
+                GlpiUser(
+                    id=user_id,
+                    login=str(user.get("name") or ""),
+                    emails=[str(e["email"]) for e in emails or [] if e.get("email")],
+                    display_name=full_name or str(user.get("name") or ""),
+                )
+            )
+        return members
 
     async def close_session(self) -> None:
         """Encerra a sessão no GLPI. Seguro chamar mesmo sem sessão aberta."""
@@ -201,6 +285,7 @@ class GlpiClient:
             opened_at=_to_optional_str(row.get(str(TICKET_OPENED_AT))),
             updated_at=_to_optional_str(row.get(str(TICKET_UPDATED_AT))),
             url=f"{self._web_url}/front/ticket.form.php?id={ticket_id}",
+            requester=", ".join(_to_string_list(row.get(str(TICKET_REQUESTER)))) or None,
         )
 
     async def _ensure_session(self) -> str:
@@ -250,11 +335,15 @@ class GlpiClient:
             )
         except httpx.TransportError as error:
             detail = str(error) or type(error).__name__
+            # O texto muda conforme o motor: OpenSSL (inglês) ou Windows (traduzido).
+            lowered = detail.lower()
+            is_certificate_problem = "certifica" in lowered or "ssl" in lowered
             hint = (
-                "O certificado do GLPI não é confiável para o Python. Defina "
-                "GLPI_USE_SYSTEM_CERTS=true (usa os certificados do Windows) ou "
-                "GLPI_CA_BUNDLE=<caminho do .pem da CA da empresa> no .env."
-                if "CERTIFICATE_VERIFY_FAILED" in detail
+                "O certificado do GLPI não é confiável para este computador. Defina "
+                "GLPI_CA_BUNDLE=<caminho do .pem da CA/certificado do GLPI> ou "
+                "GLPI_USE_SYSTEM_CERTS=true (usa os certificados do Windows, que "
+                "precisam incluir a CA) no .env. Só para teste: GLPI_VERIFY_TLS=false."
+                if is_certificate_problem
                 else "Confira a URL e a conexão/VPN."
             )
             raise GlpiError(
@@ -324,6 +413,13 @@ def _to_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _is_active(user: Row) -> bool:
+    """Usuário ativo e não excluído (campos ausentes contam como ativo)."""
+    truthy = (1, "1", True)
+    inactive = "is_active" in user and user["is_active"] not in truthy
+    return not inactive and user.get("is_deleted") not in truthy
 
 
 def _to_optional_str(value: Any) -> str | None:

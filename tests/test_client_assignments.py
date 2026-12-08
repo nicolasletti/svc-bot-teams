@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from svc_bot_teams.glpi import GlpiClient, GlpiConfig, GlpiError
+
+
+def make_client(handler) -> GlpiClient:
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return GlpiClient(GlpiConfig("https://glpi.test", "APP", "USR"), http=http)
+
+
+def ok(body) -> httpx.Response:
+    return httpx.Response(200, json=body)
+
+
+def row(ticket_id: int, status: int = 2, requester: str | list[str] | None = "maria") -> dict:
+    data = {"2": ticket_id, "1": f"Chamado {ticket_id}", "12": status, "15": "2026-12-08 08:00:00"}
+    if requester is not None:
+        data["4"] = requester
+    return data
+
+
+async def test_assigned_tickets_are_paged_until_complete():
+    ranges: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        params = request.url.params
+        assert params["criteria[0][field]"] == "5"  # técnico
+        assert params["criteria[0][value]"] == "7"
+        ranges.append(params["range"])
+        if params["range"] == "0-1":
+            return ok({"totalcount": 3, "data": [row(1), row(2, requester=["ana", "bia"])]})
+        return ok({"totalcount": 3, "data": [row(3)]})
+
+    result = await make_client(handler).list_assigned_tickets(7, page_size=2)
+
+    assert ranges == ["0-1", "2-3"]
+    assert result.complete is True
+    assert [t.id for t in result.tickets] == [1, 2, 3]
+    assert result.tickets[0].requester == "maria"
+    assert result.tickets[1].requester == "ana, bia"
+
+
+async def test_assigned_tickets_drop_closed_and_flag_truncated_lists():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        return ok({"totalcount": 5, "data": [row(1), row(2, status=6)]})
+
+    result = await make_client(handler).list_assigned_tickets(7, page_size=2, max_tickets=2)
+
+    assert [t.id for t in result.tickets] == [1]  # o fechado (#2) sai
+    assert result.complete is False  # 2 de 5: sobrou chamado fora da lista
+
+
+async def test_assigned_tickets_empty():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        return ok({"totalcount": 0, "count": 0})
+
+    result = await make_client(handler).list_assigned_tickets(7)
+
+    assert (result.complete, result.tickets) == (True, [])
+
+
+def group_handler(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path.endswith("/initSession"):
+        return ok({"session_token": "S"})
+    if path.endswith("/search/Group"):
+        assert request.url.params["criteria[0][field]"] == "1"
+        return ok(
+            {
+                "totalcount": 2,
+                "data": [{"2": 5, "1": "TI"}, {"2": 6, "1": "TI Obras"}],  # só "TI" vale
+            }
+        )
+    if path.endswith("/Group/5/Group_User"):
+        return ok([{"users_id": 7}, {"users_id": 8}, {"users_id": 9}, {"users_id": 7}])
+    if path.endswith("/User/7"):
+        return ok({"name": "ana", "firstname": "Ana", "realname": "Souza", "is_active": 1})
+    if path.endswith("/User/8"):
+        return ok({"name": "inativo", "is_active": 0})
+    if path.endswith("/User/9"):
+        return ok({"name": "bruno", "is_active": 1, "is_deleted": 0})
+    if path.endswith("/User/7/UserEmail"):
+        return ok([{"email": "ana@rottas.com", "is_default": 1}])
+    if path.endswith("/User/9/UserEmail"):
+        return ok([])
+    raise AssertionError(f"chamada inesperada: {path}")
+
+
+async def test_group_members_are_active_unique_and_exact_group_only():
+    members = await make_client(group_handler).list_group_members("ti")
+
+    assert [(m.id, m.login) for m in members] == [(7, "ana"), (9, "bruno")]
+    assert members[0].emails == ["ana@rottas.com"]
+    assert members[0].display_name == "Ana Souza"
+    assert members[1].display_name == "bruno"  # sem nome completo: usa o login
+    assert members[1].emails == []
+
+
+async def test_unknown_group_raises_clear_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        return ok({"totalcount": 0, "count": 0})
+
+    with pytest.raises(GlpiError, match='Grupo "Fantasma" não encontrado'):
+        await make_client(handler).list_group_members("Fantasma")
