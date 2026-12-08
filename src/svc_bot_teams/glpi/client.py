@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 import ssl
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -98,6 +99,7 @@ class GlpiClient:
         self._owns_http = http is None
         self._session_token: str | None = None
         self._session_lock = asyncio.Lock()
+        self._user_names: dict[int, str] = {}
 
     async def __aenter__(self) -> GlpiClient:
         return self
@@ -167,7 +169,7 @@ class GlpiClient:
         # Defesa extra: não depende do valor especial ``notold`` ser entendido pelo GLPI.
         if status == "open":
             tickets = [t for t in tickets if t.status < FIRST_CLOSED_STATUS]
-        return TicketList(total=total, tickets=tickets)
+        return TicketList(total=total, tickets=await self._with_requester_names(tickets))
 
     async def get_ticket(self, ticket_id: int) -> Row:
         return await self._request(f"Ticket/{ticket_id}", {"expand_dropdowns": "true"})
@@ -203,7 +205,10 @@ class GlpiClient:
             if fetched >= total:
                 break
         open_tickets = [t for t in tickets if t.status < FIRST_CLOSED_STATUS]
-        return AssignedTickets(complete=fetched >= total, tickets=open_tickets)
+        return AssignedTickets(
+            complete=fetched >= total,
+            tickets=await self._with_requester_names(open_tickets),
+        )
 
     async def list_group_members(self, group: int | str) -> list[GlpiUser]:
         """Usuários ativos de um grupo do GLPI (ex.: o grupo da TI), com e-mails.
@@ -236,6 +241,30 @@ class GlpiClient:
                 )
             )
         return members
+
+    async def _with_requester_names(self, tickets: list[TicketSummary]) -> list[TicketSummary]:
+        """A busca devolve o requerente como ID (ex.: "15"); troca pelo nome da pessoa."""
+        resolved: list[TicketSummary] = []
+        for ticket in tickets:
+            parts = [p.strip() for p in (ticket.requester or "").split(",")]
+            if parts and all(p.isdigit() for p in parts):
+                names = [await self._display_name(int(p)) for p in parts]
+                ticket = replace(ticket, requester=", ".join(names))
+            resolved.append(ticket)
+        return resolved
+
+    async def _display_name(self, user_id: int) -> str:
+        """Nome completo do usuário (com cache). Se não der para ler, devolve o ID."""
+        if user_id in self._user_names:
+            return self._user_names[user_id]
+        try:
+            user = await self._request(f"User/{user_id}")
+        except GlpiError:
+            return str(user_id)  # sem cache: tenta de novo no próximo ciclo
+        full_name = f"{user.get('firstname') or ''} {user.get('realname') or ''}".strip()
+        name = full_name or str(user.get("name") or user_id)
+        self._user_names[user_id] = name
+        return name
 
     async def _find_group_ids(self, group_name: str) -> list[int]:
         """IDs dos grupos cujo **nome** (campo Nome, não o Código) é exatamente este."""

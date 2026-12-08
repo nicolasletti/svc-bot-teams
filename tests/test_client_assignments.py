@@ -68,6 +68,40 @@ async def test_assigned_tickets_empty():
     assert (result.complete, result.tickets) == (True, [])
 
 
+async def test_numeric_requester_is_resolved_to_a_name_once():
+    lookups: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        if path.endswith("/search/Ticket"):
+            return ok({"totalcount": 2, "data": [row(1, requester="15"), row(2, requester="15")]})
+        if path.endswith("/User/15"):
+            lookups.append(path)
+            return ok({"name": "maria", "firstname": "Maria", "realname": "Lima"})
+        raise AssertionError(f"chamada inesperada: {path}")
+
+    result = await make_client(handler).list_assigned_tickets(7)
+
+    assert [t.requester for t in result.tickets] == ["Maria Lima", "Maria Lima"]
+    assert len(lookups) == 1  # o nome fica em cache
+
+
+async def test_requester_stays_as_id_when_the_name_cannot_be_read():
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        if path.endswith("/search/Ticket"):
+            return ok({"totalcount": 1, "data": [row(1, requester="15")]})
+        return httpx.Response(403, json=["ERROR_RIGHT_MISSING", "sem permissão"])
+
+    result = await make_client(handler).list_assigned_tickets(7)
+
+    assert result.tickets[0].requester == "15"
+
+
 def group_handler(request: httpx.Request) -> httpx.Response:
     path = request.url.path
     if path.endswith("/initSession"):
