@@ -22,6 +22,7 @@ dev = [
 [project.scripts]
 glpi-check = "svc_bot_teams.glpi.check:main"
 glpi-watch = "svc_bot_teams.watch:main"
+glpi-teams-test = "svc_bot_teams.teams_test:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
