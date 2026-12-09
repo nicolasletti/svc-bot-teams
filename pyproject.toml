@@ -27,6 +27,9 @@ glpi-teams-test = "svc_bot_teams.teams_test:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+svc_bot_teams = ["assets/*.png"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

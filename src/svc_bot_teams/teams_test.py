@@ -63,6 +63,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="glpi-teams-test", description=__doc__.splitlines()[0])
     parser.add_argument("--to", help="e-mail que recebe o cartão de teste")
     parser.add_argument("--print", dest="show", action="store_true", help="só mostra o JSON, sem enviar")
+    parser.add_argument(
+        "--card",
+        action="store_true",
+        help="com --print, mostra só o cartão (para colar no Adaptive Cards Designer)",
+    )
     args = parser.parse_args(argv)
 
     for stream in (sys.stdout, sys.stderr):
@@ -74,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv()
     notification = _sample(args.to or _PLACEHOLDER_EMAIL)
     if args.show:
-        print(json.dumps(build_payload(notification), ensure_ascii=False, indent=2))
+        payload = build_payload(notification)
+        print(json.dumps(payload["card"] if args.card else payload, ensure_ascii=False, indent=2))
         return 0
 
     try:

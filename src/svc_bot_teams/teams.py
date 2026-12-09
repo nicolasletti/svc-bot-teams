@@ -17,9 +17,13 @@ aparecem no histórico de execuções do fluxo.
 
 from __future__ import annotations
 
+import base64
 import os
 import ssl
 from collections.abc import Mapping
+from datetime import datetime
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -28,6 +32,7 @@ from .watcher import Notification
 
 WEBHOOK_ENV = "TEAMS_WORKFLOW_URL"
 _TITLE_MAX = 200
+_ASSETS = Path(__file__).parent / "assets"
 
 
 class TeamsNotifyError(Exception):
@@ -63,34 +68,136 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+@cache
+def _image_data_uri(name: str) -> str:
+    """Imagem do pacote como ``data:`` URI, para o cartão não depender de hospedagem.
+
+    O Teams não carrega imagens de links privados (SharePoint/OneDrive), e o cartão
+    inteiro aceita até ~28 KB; por isso as imagens ficam pequenas.
+    """
+    data = (_ASSETS / name).read_bytes()
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+
+
+def _format_date(value: str | None) -> str:
+    """'2026-12-08 08:00:00' (formato do GLPI) vira '08/12/2026 08:00'."""
+    if not value:
+        return "-"
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").strftime("%d/%m/%Y %H:%M")
+    except ValueError:
+        return value
+
+
+def _field(label: str, value: str) -> dict[str, Any]:
+    """Coluna 'RÓTULO em cima, valor embaixo', como nos cartões de equipamentos."""
+    return {
+        "type": "Column",
+        "width": "stretch",
+        "items": [
+            {
+                "type": "TextBlock",
+                "text": label.upper(),
+                "size": "Small",
+                "weight": "Bolder",
+                "isSubtle": True,
+                "spacing": "None",
+            },
+            {"type": "TextBlock", "text": value, "weight": "Bolder", "wrap": True, "spacing": "None"},
+        ],
+    }
+
+
 def build_card(notification: Notification) -> dict[str, Any]:
     ticket = notification.ticket
-    facts = [
-        {"title": "Status", "value": ticket.status_label},
-        {"title": "Requerente", "value": ticket.requester or "-"},
-        {"title": "Aberto em", "value": ticket.opened_at or "-"},
-    ]
+    header = {
+        "type": "Container",
+        "bleed": True,
+        "minHeight": "56px",
+        "verticalContentAlignment": "Center",
+        "backgroundImage": {"url": _image_data_uri("header.png"), "fillMode": "Cover"},
+        "items": [
+            {
+                "type": "ColumnSet",
+                "columns": [
+                    {
+                        "type": "Column",
+                        "width": "stretch",
+                        "verticalContentAlignment": "Center",
+                        "items": [
+                            {
+                                "type": "TextBlock",
+                                "text": "CHAMADO ATRIBUÍDO",
+                                "size": "Small",
+                                "weight": "Bolder",
+                                "color": "Warning",
+                                "spacing": "None",
+                            },
+                            {
+                                "type": "TextBlock",
+                                "text": "Novo chamado para você",
+                                "size": "Medium",
+                                "weight": "Bolder",
+                                "color": "Light",
+                                "wrap": True,
+                                "spacing": "None",
+                            },
+                        ],
+                    },
+                    {
+                        "type": "Column",
+                        "width": "auto",
+                        "verticalContentAlignment": "Center",
+                        "items": [
+                            {
+                                "type": "Image",
+                                "url": _image_data_uri("logo.png"),
+                                "height": "24px",
+                                "altText": "Rottas",
+                            }
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    ticket_box = {
+        "type": "Container",
+        "style": "emphasis",
+        "spacing": "Medium",
+        "items": [
+            {
+                "type": "TextBlock",
+                "text": f"#{ticket.id} · {_short(ticket.title, _TITLE_MAX)}",
+                "weight": "Bolder",
+                "wrap": True,
+            },
+            {
+                "type": "ColumnSet",
+                "spacing": "Small",
+                "columns": [
+                    _field("Status", ticket.status_label),
+                    _field("Requerente", ticket.requester or "-"),
+                    _field("Aberto em", _format_date(ticket.opened_at)),
+                ],
+            },
+        ],
+    }
+    footer = {
+        "type": "TextBlock",
+        "text": "Aviso automático do GLPI. Abra o chamado para atender ou responder.",
+        "size": "Small",
+        "isSubtle": True,
+        "wrap": True,
+        "spacing": "Medium",
+    }
     return {
         "type": "AdaptiveCard",
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.4",
         "msteams": {"width": "Full"},
-        "body": [
-            {
-                "type": "TextBlock",
-                "text": "Novo chamado atribuído a você",
-                "weight": "Bolder",
-                "size": "Medium",
-            },
-            {
-                "type": "TextBlock",
-                "text": f"#{ticket.id} - {_short(ticket.title, _TITLE_MAX)}",
-                "weight": "Bolder",
-                "wrap": True,
-            },
-            {"type": "FactSet", "facts": facts},
-        ],
-        "actions": [{"type": "Action.OpenUrl", "title": "Abrir no GLPI", "url": ticket.url}],
+        "body": [header, ticket_box, footer],
+        "actions": [{"type": "Action.OpenUrl", "title": "Abrir chamado", "url": ticket.url}],
     }
 
 

@@ -63,20 +63,68 @@ def test_payload_has_recipient_card_and_flat_fields():
     json.dumps(payload)  # tem que ser JSON puro
 
 
+def texts(node) -> list[str]:
+    """Todos os textos do cartão, em ordem."""
+    found: list[str] = []
+    if isinstance(node, dict):
+        if node.get("type") == "TextBlock":
+            found.append(node["text"])
+        for value in node.values():
+            found.extend(texts(value))
+    elif isinstance(node, list):
+        for item in node:
+            found.extend(texts(item))
+    return found
+
+
 def test_card_shows_ticket_details_and_a_link_to_glpi():
     card = build_card(notification())
 
-    texts = [block["text"] for block in card["body"] if block["type"] == "TextBlock"]
-    assert "#23 - Impressora parada" in texts
-    facts = {f["title"]: f["value"] for f in card["body"][-1]["facts"]}
-    assert facts == {"Status": "Em atendimento", "Requerente": "Maria Lima", "Aberto em": "2026-12-08 08:00:00"}
-    assert card["actions"][0]["url"] == "https://glpi.test/front/ticket.form.php?id=23"
+    shown = texts(card)
+    assert "Novo chamado para você" in shown
+    assert "#23 · Impressora parada" in shown
+    # rótulo em maiúsculas e o valor logo depois, como nos cartões de equipamentos
+    for label, value in [
+        ("STATUS", "Em atendimento"),
+        ("REQUERENTE", "Maria Lima"),
+        ("ABERTO EM", "08/12/2026 08:00"),
+    ]:
+        assert shown[shown.index(label) + 1] == value
+    assert card["actions"] == [
+        {
+            "type": "Action.OpenUrl",
+            "title": "Abrir chamado",
+            "url": "https://glpi.test/front/ticket.form.php?id=23",
+        }
+    ]
+
+
+def test_card_header_uses_the_embedded_company_images():
+    card = build_card(notification())
+
+    header = card["body"][0]
+    assert header["backgroundImage"]["url"].startswith("data:image/png;base64,")
+    logo = header["items"][0]["columns"][1]["items"][0]
+    assert logo["type"] == "Image"
+    assert logo["url"].startswith("data:image/png;base64,")
+
+
+def test_payload_fits_the_teams_message_limit():
+    # O Teams aceita ~28 KB por mensagem; sobra folga para o que o fluxo acrescentar.
+    size = len(json.dumps(build_payload(notification(title="x" * 500))).encode())
+    assert size < 24_000
+
+
+def test_unparseable_open_date_is_shown_as_is_and_missing_as_dash():
+    from svc_bot_teams.teams import _format_date
+
+    assert _format_date("ontem") == "ontem"
+    assert _format_date(None) == "-"
 
 
 def test_card_truncates_very_long_titles():
-    card = build_card(notification(title="x" * 500))
+    title = next(t for t in texts(build_card(notification(title="x" * 500))) if t.startswith("#23"))
 
-    title = card["body"][1]["text"]
     assert len(title) < 220
     assert title.endswith("…")
 
