@@ -52,14 +52,20 @@ def test_webhook_url_is_optional_and_must_be_https():
     assert "SEGREDO" not in str(error.value)  # a URL é um segredo: não aparece no erro
 
 
-def test_payload_has_recipient_card_and_flat_fields():
+def test_payload_follows_the_teams_webhook_format_and_adds_the_recipient():
     payload = build_payload(notification())
 
+    # formato documentado pela Microsoft para o gatilho de webhook do Teams
+    assert payload["type"] == "message"
+    [attachment] = payload["attachments"]
+    assert attachment["contentType"] == "application/vnd.microsoft.card.adaptive"
+    assert attachment["contentUrl"] is None
+    assert attachment["content"] == build_card(notification())
+    # o que acrescentamos para o fluxo saber a quem postar
     assert payload["recipient"] == "ana@rottas.com"
     assert payload["ticket_id"] == 23
     assert payload["technician"] == "Ana Souza"
     assert payload["url"].endswith("id=23")
-    assert payload["card"]["type"] == "AdaptiveCard"
     json.dumps(payload)  # tem que ser JSON puro
 
 

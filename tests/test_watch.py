@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from svc_bot_teams.glpi import GlpiUser, TicketSummary
 from svc_bot_teams.teams import MissingRecipientError, TeamsNotifyError
-from svc_bot_teams.watch import deliver
+from svc_bot_teams.watch import deliver, setup_logging
 from svc_bot_teams.watcher import AssignmentWatcher, NotifiedStore, Notification
 
 
@@ -65,7 +67,7 @@ async def test_confirms_only_what_the_workflow_accepted(watcher, store):
     assert store.notified_ids(2) == {12}
 
 
-async def test_technician_without_email_is_not_confirmed_and_warned_once(watcher, store, capsys):
+async def test_technician_without_email_is_not_confirmed_and_warned_once(watcher, store, caplog):
     notifier = FakeNotifier({10: MissingRecipientError("U1 não tem e-mail."), 11: MissingRecipientError("U1 não tem e-mail.")})
     warned: set[int] = set()
     pending = [make_notification(1, 10), make_notification(1, 11)]
@@ -75,4 +77,24 @@ async def test_technician_without_email_is_not_confirmed_and_warned_once(watcher
 
     assert store.notified_ids(1) == set()
     assert warned == {1}
-    assert capsys.readouterr().err.count("não tem e-mail") == 1
+    assert caplog.text.count("não tem e-mail") == 1
+
+
+def test_log_file_records_messages_but_never_the_request_urls(tmp_path):
+    root = logging.getLogger()
+    previous_handlers, previous_level = root.handlers[:], root.level
+    path = tmp_path / "logs" / "glpi-watch.log"
+    try:
+        setup_logging(str(path))
+        logging.getLogger("svc_bot_teams.watch").info("Iniciado")
+        # é assim que o httpx registra cada chamada; a URL do fluxo é um segredo
+        logging.getLogger("httpx").info("HTTP Request: POST https://x/?sig=SEGREDO")
+    finally:
+        for handler in root.handlers[:]:
+            handler.close()
+        root.handlers[:] = previous_handlers
+        root.setLevel(previous_level)
+
+    text = path.read_text(encoding="utf-8")
+    assert "INFO Iniciado" in text
+    assert "SEGREDO" not in text

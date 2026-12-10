@@ -5,10 +5,15 @@ internet nem instalado em cada técnico). O fluxo recebe o JSON abaixo e posta o
 cartão no chat do técnico:
 
     {
+      "type": "message",
+      "attachments": [{ "contentType": "application/vnd.microsoft.card.adaptive",
+                        "contentUrl": null, "content": { ...Adaptive Card... } }],
       "recipient": "ana@empresa.com",   # e-mail do técnico no GLPI
-      "card": { ...Adaptive Card... },  # cartão pronto, é só repassar ao Teams
       "ticket_id": 23, "title": "...", "url": "...", "technician": "Ana Souza"
     }
+
+No fluxo: destinatário = triggerBody()?['recipient'] e
+cartão = triggerBody()?['attachments']?[0]?['content'].
 
 Atenção: o Workflows responde assim que *recebe* o pedido. Um HTTP 2xx significa
 "o fluxo aceitou", não "o cartão chegou ao técnico"; falhas depois disso só
@@ -202,10 +207,22 @@ def build_card(notification: Notification) -> dict[str, Any]:
 
 
 def build_payload(notification: Notification) -> dict[str, Any]:
+    """JSON no formato que o gatilho de webhook do Teams documenta, mais o destinatário.
+
+    https://learn.microsoft.com/connectors/teams (trigger "When a Teams webhook
+    request is received"): ``type`` = "message" e o cartão dentro de ``attachments``.
+    """
     tech, ticket = notification.technician, notification.ticket
     return {
+        "type": "message",
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "contentUrl": None,
+                "content": build_card(notification),
+            }
+        ],
         "recipient": recipient_of(notification),
-        "card": build_card(notification),
         "ticket_id": ticket.id,
         "title": ticket.title,
         "url": ticket.url,
@@ -244,7 +261,7 @@ class TeamsWorkflowNotifier:
         payload = build_payload(notification)
         try:
             response = await self._http.post(self._url, json=payload)
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
             # Só o tipo do erro: a mensagem pode conter a URL, que é um segredo.
             raise TeamsNotifyError(
                 f"não consegui falar com o Workflows ({type(error).__name__}); "

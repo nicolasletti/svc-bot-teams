@@ -80,7 +80,8 @@ def main(argv: list[str] | None = None) -> int:
     notification = _sample(args.to or _PLACEHOLDER_EMAIL)
     if args.show:
         payload = build_payload(notification)
-        print(json.dumps(payload["card"] if args.card else payload, ensure_ascii=False, indent=2))
+        shown = payload["attachments"][0]["content"] if args.card else payload
+        print(json.dumps(shown, ensure_ascii=False, indent=2))
         return 0
 
     try:
