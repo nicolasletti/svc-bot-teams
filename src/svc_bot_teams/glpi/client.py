@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import re
 import ssl
@@ -9,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from .text import html_to_text
 from .types import (
     FIRST_CLOSED_STATUS,
     GROUP_ID,
@@ -113,10 +115,6 @@ class GlpiClient:
         """Perfil, entidades e usuário da sessão atual. Útil para diagnóstico."""
         return await self._request("getFullSession")
 
-    async def list_search_options(self, itemtype: str) -> Row:
-        """Campos pesquisáveis e seus IDs numéricos para um tipo de item."""
-        return await self._request(f"listSearchOptions/{itemtype}")
-
     async def find_user_by_email(self, email: str) -> GlpiUser | None:
         """Procura um usuário pelo e-mail.
 
@@ -174,8 +172,25 @@ class GlpiClient:
     async def get_ticket(self, ticket_id: int) -> Row:
         return await self._request(f"Ticket/{ticket_id}", {"expand_dropdowns": "true"})
 
-    async def get_ticket_followups(self, ticket_id: int) -> list[Row]:
-        return await self._request(f"Ticket/{ticket_id}/ITILFollowup")
+    async def with_details(self, ticket: TicketSummary) -> TicketSummary:
+        """Acrescenta categoria e descrição, lidas do próprio chamado.
+
+        Se não der para ler, devolve o chamado como veio: é melhor avisar sem esses
+        campos do que não avisar.
+        """
+        try:
+            row = await self.get_ticket(ticket.id)
+        except GlpiError as error:
+            logger.warning("Sem categoria/descrição no #%s: %s", ticket.id, error)
+            return ticket
+        # Sem categoria o GLPI devolve o número 0, e não um nome.
+        category = row.get("itilcategories_id")
+        content = row.get("content")
+        return replace(
+            ticket,
+            category=html.unescape(category).strip() or None if isinstance(category, str) else None,
+            description=html_to_text(content) or None if isinstance(content, str) else None,
+        )
 
     async def list_assigned_tickets(
         self, user_id: int, *, page_size: int = 50, max_tickets: int = 500
@@ -237,7 +252,7 @@ class GlpiClient:
                     id=user_id,
                     login=str(user.get("name") or ""),
                     emails=[str(e["email"]) for e in emails or [] if e.get("email")],
-                    display_name=full_name or str(user.get("name") or ""),
+                    display_name=html.unescape(full_name or str(user.get("name") or "")),
                 )
             )
         return members
@@ -262,7 +277,7 @@ class GlpiClient:
         except GlpiError:
             return str(user_id)  # sem cache: tenta de novo no próximo ciclo
         full_name = f"{user.get('firstname') or ''} {user.get('realname') or ''}".strip()
-        name = full_name or str(user.get("name") or user_id)
+        name = html.unescape(full_name or str(user.get("name") or user_id))
         self._user_names[user_id] = name
         return name
 
@@ -319,13 +334,13 @@ class GlpiClient:
         status = _parse_status(row.get(str(TICKET_STATUS)))
         return TicketSummary(
             id=ticket_id,
-            title=str(row.get(str(TICKET_TITLE)) or ""),
+            title=html.unescape(str(row.get(str(TICKET_TITLE)) or "")),
             status=status,
             status_label=TICKET_STATUS_LABEL.get(status, "Desconhecido"),
             opened_at=_to_optional_str(row.get(str(TICKET_OPENED_AT))),
             updated_at=_to_optional_str(row.get(str(TICKET_UPDATED_AT))),
             url=f"{self._web_url}/front/ticket.form.php?id={ticket_id}",
-            requester=", ".join(_to_string_list(row.get(str(TICKET_REQUESTER)))) or None,
+            requester=html.unescape(", ".join(_to_string_list(row.get(str(TICKET_REQUESTER))))) or None,
         )
 
     async def _ensure_session(self) -> str:

@@ -187,3 +187,11 @@ def test_settings_custom_and_minimum_interval():
 def test_settings_reject_non_numeric_interval():
     with pytest.raises(ValueError, match="POLL_INTERVAL_SECONDS"):
         load_watch_settings({"GLPI_TECH_GROUP_ID": "1", "POLL_INTERVAL_SECONDS": "rápido"})
+
+
+def test_database_path_with_a_control_character_explains_how_to_fix_it():
+    # é o que o python-dotenv faz com NOTIFY_DB_PATH="data\teste.db"
+    env = {"GLPI_TECH_GROUP_ID": "1", "NOTIFY_DB_PATH": "data\teste.db"}
+
+    with pytest.raises(ValueError, match="barra normal"):
+        load_watch_settings(env)

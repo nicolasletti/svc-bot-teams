@@ -44,6 +44,12 @@ def _sample(email: str) -> Notification:
         updated_at=None,
         url=f"{base}/front/ticket.form.php?id=0",
         requester="Fulano de Tal",
+        category="Tecnologia e Inovação > Incidentes e Suporte Técnico",
+        description=(
+            "Bom dia,\n"
+            "A impressora do setor não está imprimindo desde hoje cedo.\n"
+            "Já reiniciei o equipamento e o erro continua."
+        ),
     )
     return Notification(tech, ticket)
 

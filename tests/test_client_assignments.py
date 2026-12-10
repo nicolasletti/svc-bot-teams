@@ -168,3 +168,73 @@ async def test_unknown_group_raises_clear_error():
 
     with pytest.raises(GlpiError, match='Grupo "Fantasma" não encontrado'):
         await make_client(handler).list_group_members("Fantasma")
+
+
+def ticket_handler(body: dict):
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        if path.endswith("/search/Ticket"):
+            return ok({"totalcount": 1, "data": [row(1)]})
+        if path.endswith("/Ticket/1"):
+            assert request.url.params["expand_dropdowns"] == "true"
+            return ok(body)
+        raise AssertionError(f"chamada inesperada: {path}")
+
+    return handler
+
+
+async def details_of(body: dict):
+    client = make_client(ticket_handler(body))
+    [ticket] = (await client.list_assigned_tickets(7)).tickets
+    return await client.with_details(ticket)
+
+
+async def test_details_add_category_and_description_as_plain_text():
+    ticket = await details_of(
+        {
+            "itilcategories_id": "TI &#62; Impressoras",
+            # HTML "escapado", como o GLPI 10 devolve
+            "content": "&#60;p&#62;Bom dia,&#60;/p&#62;&#60;p&#62;A impressora   parou &#38;amp; trava."
+            "&#60;br&#62;&#60;img src='x.png'&#62;&#60;/p&#62;",
+        }
+    )
+
+    assert ticket.category == "TI > Impressoras"
+    assert ticket.description == "Bom dia,\nA impressora parou & trava."
+    assert ticket.title == "Chamado 1"  # o resto fica como veio
+
+
+async def test_details_are_empty_when_the_ticket_has_none():
+    ticket = await details_of({"itilcategories_id": 0, "content": ""})
+
+    assert (ticket.category, ticket.description) == (None, None)
+
+
+async def test_details_failure_keeps_the_ticket_so_it_is_still_notified():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        if request.url.path.endswith("/search/Ticket"):
+            return ok({"totalcount": 1, "data": [row(1)]})
+        return httpx.Response(403, json=["ERROR_RIGHT_MISSING", "sem permissão"])
+
+    client = make_client(handler)
+    [ticket] = (await client.list_assigned_tickets(7)).tickets
+
+    assert await client.with_details(ticket) == ticket
+
+
+async def test_html_entities_in_short_texts_are_decoded():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/initSession"):
+            return ok({"session_token": "S"})
+        data = row(1, requester="Obras &#38; Projetos")
+        data["1"] = "Pasta &#60;compartilhada&#62; &#38; impressora"
+        return ok({"totalcount": 1, "data": [data]})
+
+    [ticket] = (await make_client(handler).list_assigned_tickets(7)).tickets
+
+    assert ticket.title == "Pasta <compartilhada> & impressora"
+    assert ticket.requester == "Obras & Projetos"

@@ -33,10 +33,16 @@ from typing import Any
 
 import httpx
 
+from .avatar import avatar_png
 from .watcher import Notification
 
 WEBHOOK_ENV = "TEAMS_WORKFLOW_URL"
 _TITLE_MAX = 200
+# A descrição é um resumo: o cartão tem limite de ~28 KB e o resto se lê no GLPI.
+_DESCRIPTION_MAX_CHARS = 500
+_DESCRIPTION_MAX_LINES = 8
+#: Não contam como nome nas iniciais.
+_PARTICLES = {"da", "das", "de", "do", "dos", "e"}
 _ASSETS = Path(__file__).parent / "assets"
 
 
@@ -73,6 +79,10 @@ def _short(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _data_uri(png: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
 @cache
 def _image_data_uri(name: str) -> str:
     """Imagem do pacote como ``data:`` URI, para o cartão não depender de hospedagem.
@@ -80,8 +90,7 @@ def _image_data_uri(name: str) -> str:
     O Teams não carrega imagens de links privados (SharePoint/OneDrive), e o cartão
     inteiro aceita até ~28 KB; por isso as imagens ficam pequenas.
     """
-    data = (_ASSETS / name).read_bytes()
-    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+    return _data_uri((_ASSETS / name).read_bytes())
 
 
 def _format_date(value: str | None) -> str:
@@ -94,22 +103,94 @@ def _format_date(value: str | None) -> str:
         return value
 
 
+def _label(text: str) -> dict[str, Any]:
+    return {
+        "type": "TextBlock",
+        "text": text.upper(),
+        "size": "Small",
+        "weight": "Bolder",
+        "isSubtle": True,
+        "spacing": "None",
+    }
+
+
+def _value(text: str) -> dict[str, Any]:
+    return {"type": "TextBlock", "text": text, "weight": "Bolder", "wrap": True, "spacing": "None"}
+
+
+def _plain_text(text: str, **style: str) -> dict[str, Any]:
+    """Texto que veio do GLPI, mostrado exatamente como foi escrito.
+
+    ``TextBlock`` interpreta Markdown, e um título como ``[clique aqui](http://...)``
+    viraria um link disfarçado dentro do aviso. ``RichTextBlock`` não interpreta.
+    """
+    return {
+        "type": "RichTextBlock",
+        "spacing": "None",
+        "inlines": [{"type": "TextRun", "text": text, **style}],
+    }
+
+
 def _field(label: str, value: str) -> dict[str, Any]:
     """Coluna 'RÓTULO em cima, valor embaixo', como nos cartões de equipamentos."""
-    return {
+    return {"type": "Column", "width": "stretch", "items": [_label(label), _value(value)]}
+
+
+def _initials(name: str) -> str:
+    """Primeira letra do primeiro e do último nome ("Maria da Silva" -> "MS")."""
+    first_person = name.split(",")[0]
+    words = [w for w in first_person.split() if w[0].isalpha() and w.lower() not in _PARTICLES]
+    if not words:
+        return "?"
+    return (words[0][0] + (words[-1][0] if len(words) > 1 else "")).upper()
+
+
+def _person_block(label: str, name: str) -> dict[str, Any]:
+    """Círculo com as iniciais e o nome ao lado, como nos cartões de equipamentos."""
+    initials = _initials(name)
+    avatar = {
         "type": "Column",
-        "width": "stretch",
+        "width": "auto",
+        "verticalContentAlignment": "Center",
         "items": [
             {
-                "type": "TextBlock",
-                "text": label.upper(),
-                "size": "Small",
-                "weight": "Bolder",
-                "isSubtle": True,
-                "spacing": "None",
-            },
-            {"type": "TextBlock", "text": value, "weight": "Bolder", "wrap": True, "spacing": "None"},
+                "type": "Image",
+                "url": _data_uri(avatar_png(initials)),
+                "width": "48px",
+                "height": "48px",
+                "altText": initials,
+            }
         ],
+    }
+    details = {
+        "type": "Column",
+        "width": "stretch",
+        "verticalContentAlignment": "Center",
+        "items": [
+            _label(label),
+            _plain_text(name, size="Large", weight="Bolder"),
+        ],
+    }
+    return {"type": "ColumnSet", "spacing": "Large", "columns": [avatar, details]}
+
+
+def _excerpt(description: str) -> list[str]:
+    """Primeiras linhas da descrição, com "…" quando alguma parte fica de fora."""
+    text = "\n".join(description.split("\n")[:_DESCRIPTION_MAX_LINES])
+    text = text[:_DESCRIPTION_MAX_CHARS].rstrip()
+    if len(text) < len(description):
+        text += "…"
+    return text.split("\n")
+
+
+def _description_block(description: str) -> dict[str, Any]:
+    """Início da descrição escrita pelo requerente."""
+    return {
+        "type": "Container",
+        "separator": True,
+        "spacing": "Medium",
+        "items": [_label("Descrição")]
+        + [_plain_text(line) for line in _excerpt(description)],
     }
 
 
@@ -171,23 +252,24 @@ def build_card(notification: Notification) -> dict[str, Any]:
         "style": "emphasis",
         "spacing": "Medium",
         "items": [
+            _plain_text(f"#{ticket.id} · {_short(ticket.title, _TITLE_MAX)}", weight="Bolder"),
             {
-                "type": "TextBlock",
-                "text": f"#{ticket.id} · {_short(ticket.title, _TITLE_MAX)}",
-                "weight": "Bolder",
-                "wrap": True,
+                "type": "Container",
+                "spacing": "Small",
+                "items": [_label("Categoria"), _value(ticket.category or "Sem categoria")],
             },
             {
                 "type": "ColumnSet",
                 "spacing": "Small",
                 "columns": [
                     _field("Status", ticket.status_label),
-                    _field("Requerente", ticket.requester or "-"),
                     _field("Aberto em", _format_date(ticket.opened_at)),
                 ],
             },
         ],
     }
+    if ticket.description:
+        ticket_box["items"].append(_description_block(ticket.description))
     footer = {
         "type": "TextBlock",
         "text": "Aviso automático do GLPI. Abra o chamado para atender ou responder.",
@@ -201,7 +283,7 @@ def build_card(notification: Notification) -> dict[str, Any]:
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.4",
         "msteams": {"width": "Full"},
-        "body": [header, ticket_box, footer],
+        "body": [header, _person_block("Colaborador", ticket.requester or "-"), ticket_box, footer],
         "actions": [{"type": "Action.OpenUrl", "title": "Abrir chamado", "url": ticket.url}],
     }
 

@@ -17,6 +17,7 @@ import asyncio
 import logging
 import sys
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -134,7 +135,11 @@ async def _run(once: bool, interval: int | None, console: bool) -> int:
             while True:
                 try:
                     technicians = await glpi.list_group_members(group)
-                    pending = await watcher.poll(technicians)
+                    # Categoria e descrição são lidas só para o que vai ser avisado.
+                    pending = [
+                        replace(item, ticket=await glpi.with_details(item.ticket))
+                        for item in await watcher.poll(technicians)
+                    ]
                     delivered = await deliver(pending, watcher, notifier, warned_without_email)
                 except GlpiError as error:
                     logger.error("Erro do GLPI: %s", error)

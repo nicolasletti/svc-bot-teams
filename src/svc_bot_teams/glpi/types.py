@@ -77,6 +77,10 @@ class TicketSummary:
     url: str
     #: Nome do(s) requerente(s), quando o GLPI informa.
     requester: str | None = None
+    #: Categoria completa (ex.: "TI > Impressoras") e descrição em texto simples.
+    #: A busca não traz estes campos; ``GlpiClient.with_details`` os preenche.
+    category: str | None = None
+    description: str | None = None
 
 
 @dataclass(frozen=True)

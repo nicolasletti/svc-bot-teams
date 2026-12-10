@@ -3,8 +3,8 @@
 Fluxo (a cada ciclo):
   1. ``AssignmentWatcher.poll`` consulta no GLPI os chamados abertos de cada técnico.
   2. Os que ainda não foram avisados viram ``Notification``.
-  3. Quem entrega o aviso (console agora, Teams depois) chama ``confirm`` só quando a
-     entrega deu certo; se falhar, o aviso volta no próximo ciclo.
+  3. Quem entrega o aviso (Teams, ou a tela com --console) chama ``confirm`` só quando
+     a entrega deu certo; se falhar, o aviso volta no próximo ciclo.
 
 Na primeira vez que um técnico é visto, os chamados que ele já tem são apenas
 registrados (sem aviso) para não disparar uma enxurrada de mensagens.
@@ -61,10 +61,17 @@ def load_watch_settings(env: Mapping[str, str] | None = None) -> WatchSettings:
             "Defina GLPI_TECH_GROUP_ID (recomendado) ou GLPI_TECH_GROUP no .env "
             "para dizer qual grupo do GLPI recebe os avisos."
         )
+    db_path = env.get("NOTIFY_DB_PATH", "").strip() or "data/notifications.db"
+    if any(ord(char) < 32 for char in db_path):
+        # No .env, "data\teste.db" entre aspas duplas vira "data<TAB>este.db".
+        raise ValueError(
+            "NOTIFY_DB_PATH tem um caractere inválido. No .env, escreva o caminho com "
+            "barra normal e sem aspas: NOTIFY_DB_PATH=data/teste.db"
+        )
     return WatchSettings(
         tech_group_id=group_id,
         tech_group=group_name,
-        db_path=env.get("NOTIFY_DB_PATH", "").strip() or "data/notifications.db",
+        db_path=db_path,
         interval_seconds=max(interval, MIN_INTERVAL_SECONDS),
     )
 
