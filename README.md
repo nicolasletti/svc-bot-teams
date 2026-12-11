@@ -21,18 +21,40 @@ início da descrição e um botão que abre o chamado no GLPI.
 
 ```mermaid
 flowchart TD
-    A["Um chamado é atribuído a um técnico no GLPI"] --> B["O glpi-watch consulta o GLPI"]
-    B --> C{"É novidade para esse técnico?"}
-    C -- "Não" --> W["Espera 60 segundos"]
-    C -- "Sim" --> D["Lê categoria e descrição"]
-    D --> E["Monta o cartão e envia ao fluxo"]
-    E --> F{"O Workflows aceitou?"}
-    F -- "Não: tenta de novo depois" --> W
-    F -- "Sim" --> G["Registra o aviso como enviado"]
-    F -- "Sim" --> H["O técnico recebe o cartão no Teams"]
-    H --> I["Abrir chamado leva ao GLPI"]
-    G --> W
-    W --> B
+    A(["Chamado atribuído a um técnico"])
+    B["Consulta ao GLPI<br/>a cada 60 segundos"]
+    C{"É novidade para<br/>esse técnico?"}
+    N["Nenhuma ação"]
+
+    subgraph envio["Preparação e envio"]
+        D["Lê categoria e descrição"]
+        E["Monta o cartão e envia ao Workflows"]
+        F{"O Workflows<br/>aceitou?"}
+        R["Nova tentativa na próxima consulta"]
+        G["Registra como enviado"]
+    end
+
+    H["O técnico recebe o cartão no Teams"]
+    I(["Abre o chamado no GLPI"])
+
+    A --> B --> C
+    C -- "Não" --> N
+    C -- "Sim" --> D --> E --> F
+    F -- "Não" --> R
+    F -- "Sim" --> G
+    F -- "Sim" --> H --> I
+
+    classDef marco fill:#2F3437,stroke:#2F3437,stroke-width:1.5px,color:#FFFFFF
+    classDef passo fill:#FFFFFF,stroke:#8C959F,stroke-width:1px,color:#1F2328
+    classDef decisao fill:#FFF7F2,stroke:#D9570D,stroke-width:1.5px,color:#1F2328
+    classDef secundario fill:#F3F4F6,stroke:#8C959F,stroke-width:1px,color:#4B535C
+    classDef destaque fill:#C94F0A,stroke:#C94F0A,stroke-width:1.5px,color:#FFFFFF
+    class A,I marco
+    class B,D,E,G passo
+    class C,F decisao
+    class N,R secundario
+    class H destaque
+    style envio fill:transparent,stroke:#8C959F,stroke-width:1px
 ```
 
 Na primeira consulta de cada técnico, os chamados que ele já tem são apenas registrados, para

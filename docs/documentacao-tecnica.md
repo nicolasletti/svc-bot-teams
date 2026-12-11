@@ -3,10 +3,32 @@
 Programa em Python que consulta o GLPI e avisa, no Teams, o técnico de TI a quem um
 chamado foi atribuído. O envio é feito por um fluxo do Workflows (Power Automate).
 
+```mermaid
+flowchart LR
+    subgraph interna["Rede interna"]
+        direction LR
+        G[("<b>GLPI</b><br/>API REST, só leitura")]
+        P["<b>glpi-watch</b><br/>servidor interno"]
+    end
+    subgraph nuvem["Microsoft 365"]
+        direction LR
+        W["<b>Workflows</b><br/>recebe o pedido"]
+        T["<b>Teams</b><br/>chat do técnico"]
+    end
+
+    G <-- "consulta a cada 60 s" --> P
+    P -- "POST HTTPS" --> W
+    W -- "posta o cartão" --> T
+
+    classDef passo fill:#FFFFFF,stroke:#8C959F,stroke-width:1px,color:#1F2328
+    classDef destaque fill:#C94F0A,stroke:#C94F0A,stroke-width:1.5px,color:#FFFFFF
+    class G,W,T passo
+    class P destaque
+    style interna fill:transparent,stroke:#8C959F,stroke-width:1px
+    style nuvem fill:transparent,stroke:#8C959F,stroke-width:1px
 ```
-GLPI  <--(consulta a cada 60 s)--  glpi-watch  --(POST HTTPS)-->  Workflows  -->  Teams
-        API REST, só leitura        servidor interno                              chat do técnico
-```
+
+A rede interna só abre conexões de saída: nada dela fica exposto na internet.
 
 ## Regras de aviso
 
