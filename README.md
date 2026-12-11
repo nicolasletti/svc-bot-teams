@@ -100,4 +100,4 @@ Copie `.env.example` para `.env` e preencha. Depois:
 ## Documentação
 
 A [documentação técnica](docs/documentacao-tecnica.md) explica a preparação do GLPI, a criação
-do fluxo, a instalação no servidor, a operação, a solução de problemas e a segurança.
+do fluxo, a instalação no servidor, a operação e a solução de problemas.
