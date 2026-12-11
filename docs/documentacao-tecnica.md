@@ -8,16 +8,6 @@ GLPI  <--(consulta a cada 60 s)--  glpi-watch  --(POST HTTPS)-->  Workflows  -->
         API REST, só leitura        servidor interno                              chat do técnico
 ```
 
-## Situação
-
-| Parte | Situação |
-| --- | --- |
-| Consulta ao GLPI e detecção de atribuição | Testadas na instância da empresa |
-| Envio pelo Workflows | Testado em 10/12/2026: um chamado novo gerou o cartão no Teams |
-| Cartão | Visual atual aprovado no Teams (tema escuro) com dados fictícios |
-| Categoria e descrição no cartão | Leitura conferida no GLPI; envio com um chamado real ainda não repetido |
-| Instalação como Tarefa Agendada | Script apenas simulado (`-WhatIf`) |
-
 ## Regras de aviso
 
 O programa guarda, por técnico, quais chamados abertos já foram avisados
@@ -300,35 +290,3 @@ Para grupos maiores será preciso ajustar o código.
 | Fluxo aceita e nada chega | Veja o histórico de execuções do fluxo e se o app Workflows está liberado no Teams |
 | `não tem e-mail cadastrado` | Complete o e-mail do técnico no GLPI |
 | `NOTIFY_DB_PATH tem um caractere inválido` | Caminho com `\` entre aspas no `.env`; use `/` sem aspas |
-
-## Segurança
-
-- **URL do fluxo:** com "Qualquer pessoa", a URL é a única proteção. Quem a tiver pode enviar
-  cartões. Se vazar, recrie o gatilho e atualize o `.env`. A condição de destinatários limita
-  o alcance, mas não impede um cartão falso para a própria TI.
-- **Dados enviados:** nome e e-mail do técnico; número, título, categoria, status, data e link
-  do chamado; nome do requerente; **início da descrição** (até 500 caracteres). Comentários e
-  anexos não são enviados. O histórico do fluxo fica
-  [armazenado por 30 dias](https://learn.microsoft.com/en-us/power-automate/limits-and-config).
-- **Descrição:** é texto livre. Se alguém escrever uma senha ou um dado pessoal no chamado,
-  isso vai para o cartão e para o histórico do fluxo.
-- **Logs:** contêm título do chamado e nomes. Não contêm a descrição, tokens nem a URL do
-  fluxo.
-- **GLPI:** o programa só faz leituras; mesmo assim, use um perfil somente de leitura.
-- **Texto dos usuários:** título, descrição e nome aparecem como texto puro, sem Markdown,
-  para ninguém esconder um link dentro do aviso.
-
-## Pendências antes de produção
-
-- [x] Criar o fluxo e fazer o teste de ponta a ponta.
-- [ ] Repetir o teste de ponta a ponta com o cartão atual (categoria e descrição).
-- [ ] Conferir o cartão no tema claro do Teams (o rótulo amarelo pode perder contraste).
-- [ ] Adicionar no fluxo a condição que só aceita e-mails da TI.
-- [ ] Remover `GLPI_VERIFY_TLS=false` e configurar o certificado.
-- [ ] Trocar o perfil Admin do usuário de serviço por um somente de leitura.
-- [ ] Adicionar um segundo dono ao fluxo.
-- [ ] Voltar `GLPI_TECH_GROUP_ID` para o grupo da TI e remover o `NOTIFY_DB_PATH` de teste
-      do `.env`.
-- [ ] Excluir o aplicativo criado no Entra ID para o bot que não foi usado e remover
-      `CLIENT_ID`, `CLIENT_SECRET` e `TENANT_ID` do `.env`.
-- [ ] Obter a aprovação do gestor para instalar no servidor.
